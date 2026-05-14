@@ -1,0 +1,76 @@
+# -----------------------------------------------------------------------------
+# GenAI Patch RCA — manual GitHub Actions demo
+#
+# What it does:
+#   1) workflow_dispatch — you click "Run workflow" in the Actions tab
+#   2) Checks out this repo (reads static demo logs committed in the repo)
+#   3) POSTs log text as JSON to your running FastAPI /analyze-log
+#   4) Prints the RCA JSON to the job log
+#
+# Prerequisite: a reachable API base URL (local machine + ngrok, or a host).
+#   Repository secret: API_BASE_URL
+#   Example: https://abcd-12-34-56-78.ngrok-free.app   (no trailing slash)
+# -----------------------------------------------------------------------------
+name: RCA — analyze repo logs (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      log_file:
+        description: "Path to log file in the repository (relative to repo root)"
+        required: true
+        default: "server1_bigfix_logs.txt"
+      server_id:
+        description: "server_id metadata sent to the API (matches demo servers)"
+        required: true
+        default: "server1"
+
+jobs:
+  rca:
+    runs-on: ubuntu-latest
+    steps:
+      # --- Get the code (includes *.txt demo logs) ---
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # --- Call your FastAPI backend ---
+      - name: Send logs to FastAPI and print RCA
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${API_BASE_URL:-}" ]; then
+            echo "::error::Create a repo secret API_BASE_URL pointing at your public FastAPI root (e.g. ngrok URL without trailing slash)."
+            exit 1
+          fi
+
+          LOG_FILE="${{ inputs.log_file }}"
+          if [ ! -f "$LOG_FILE" ]; then
+            echo "::error::Log file not found at '$LOG_FILE' (path is relative to repo root)."
+            exit 1
+          fi
+
+          SESSION_ID="gha-${{ github.run_id }}-${{ github.run_attempt }}"
+          SERVER_ID="${{ inputs.server_id }}"
+
+          echo "Using log file: $LOG_FILE"
+          echo "session_id: $SESSION_ID"
+          echo "server_id: $SERVER_ID"
+
+          # Build JSON safely (handles multiline logs) and POST to /analyze-log
+          jq -n \
+            --rawfile log "$LOG_FILE" \
+            --arg sid "$SESSION_ID" \
+            --arg srv "$SERVER_ID" \
+            --arg q "What is the root cause of the patch failure?" \
+            '{log_text: $log, session_id: $sid, server_id: $srv, query: $q}' \
+            | curl -sS -f \
+                -X POST "${API_BASE_URL%/}/analyze-log" \
+                -H "Content-Type: application/json" \
+                -d @- \
+            | tee rca-output.json
+
+          echo ""
+          echo "----- RCA (formatted) -----"
+          jq . rca-output.json
